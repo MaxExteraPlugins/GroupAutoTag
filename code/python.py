@@ -36,8 +36,8 @@ __description__ = ("[EN]: Automatically sets your custom tag (rank) in groups af
                    "группах после вступления, если группа это разрешает. Есть массовая "
                    "установка во все группы и исключения по чатам.")
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.26"
-__icon__ = "MaxExteraPluginsStickers/23"
+__version__ = "1.0.27"
+__icon__ = "MaxExteraPluginsStickers/36"
 __min_version__ = "12.10.6"
 
 KEY_AUTO_ENABLED = "auto_enabled"
