@@ -36,7 +36,7 @@ __description__ = ("[EN]: Automatically sets your custom tag (rank) in groups af
                    "группах после вступления, если группа это разрешает. Есть массовая "
                    "установка во все группы и исключения по чатам.")
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.25"
+__version__ = "1.0.26"
 __icon__ = "MaxExteraPluginsStickers/23"
 __min_version__ = "12.10.6"
 
@@ -1129,6 +1129,27 @@ class _RowClickListener(dynamic_proxy(_AView.OnClickListener)):
             pass
 
 
+# живые экраны списков плагина (holder'ы с "frag"): снимаются с учёта
+# в delegate.onFragmentDestroy, а «хвосты» зачищаются перед показом нового
+# экрана (_purge_live_list_frags) и при выгрузке плагина
+_live_list_frags = []
+
+
+def _purge_live_list_frags():
+    for holder in list(_live_list_frags):
+        frag = holder.get("frag")
+        if frag is None:
+            continue
+        try:
+            frag.removeSelfFromStack(True)
+            _live_list_frags.remove(holder)
+        except Exception:
+            try:
+                _live_list_frags.remove(holder)
+            except Exception:
+                pass
+
+
 def _set_click_listener(view, cb):
     view.setOnClickListener(_RowClickListener(cb))
 
@@ -1181,9 +1202,16 @@ def _present_group_list(plugin, title: str, make_rows, actions=None) -> None:
     нижняя панель кнопок над ресайклером.
     Возвращает True из action-колбэка — экран закрывается."""
     holder = {}
+    # живые фрагменты плагина: чистим стек, чтобы при свайпе между чатами
+    # не «мигала» карточка из нижних слоёв стека ActionBarLayout
+    _live_list_frags.append(holder)
 
     def _ui():
         try:
+            # зачищаем «хвосты» прошлых экранов плагина: если предыдущий
+            # список остался в стеке ниже (пользователь ушёл без закрытия),
+            # он может «мигать» при свайпе между чатами
+            _purge_live_list_frags()
             last = get_last_fragment()
             if last is None:
                 return
@@ -1204,6 +1232,15 @@ def _present_group_list(plugin, title: str, make_rows, actions=None) -> None:
 
                 def getTitle(self):
                     return title
+
+                def onFragmentDestroy(self):
+                    # экран закрыт (кнопкой «назад» или finishFragment) —
+                    # снимаем его с учёта живых экранов плагина
+                    try:
+                        if holder in _live_list_frags:
+                            _live_list_frags.remove(holder)
+                    except Exception:
+                        pass
 
                 def beforeCreateView(self):
                     from android.widget import FrameLayout
@@ -2102,6 +2139,11 @@ class GroupAutoTagPlugin(BasePlugin):
     def on_plugin_unload(self):
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
+        # закрытые экраны списков не должны переживать выгрузку плагина
+        try:
+            run_on_ui_thread(_purge_live_list_frags)
+        except Exception:
+            pass
         global _plugin_ref
         _plugin_ref = None
 
