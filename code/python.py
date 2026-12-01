@@ -36,7 +36,7 @@ __description__ = ("[EN]: Automatically sets your custom tag (rank) in groups af
                    "группах после вступления, если группа это разрешает. Есть массовая "
                    "установка во все группы и исключения по чатам.")
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.27"
+__version__ = "1.0.28"
 __icon__ = "MaxExteraPluginsStickers/36"
 __min_version__ = "12.10.6"
 
@@ -1150,6 +1150,59 @@ def _purge_live_list_frags():
                 pass
 
 
+def _purge_buried_list_frags():
+    """Убираем «похороненные» экраны: живой держатель есть, но фрагмент
+    уже НЕ верхний в своём стеке (ушли со экрана, не закрыв его).
+    Именно они «мигают» нижним слоем при переходах между чатами/каналами."""
+    for holder in list(_live_list_frags):
+        frag = holder.get("frag")
+        if frag is None:
+            continue
+        try:
+            layout = frag.getParentLayout()
+            stack = layout.getFragmentStack() if layout is not None else None
+            n = stack.size() if stack is not None else 0
+            idx = -1
+            for i in range(n):
+                if stack.get(i) == frag:
+                    idx = i
+                    break
+            if idx < 0:
+                # фрагмента нет ни в одном стеке — мусор в реестре
+                _live_list_frags.remove(holder)
+            elif idx < n - 1:
+                # похоронен: снимаем со стека целиком
+                _live_list_frags.remove(holder)
+                frag.removeSelfFromStack(True)
+                ref = globals().get("_plugin_ref")
+                if ref is not None:
+                    ref.log("GroupAutoTag: purged buried list fragment")
+        except Exception:
+            pass
+
+
+_sweep_thread_started = {"v": False}
+
+
+def _ensure_fragment_sweeper():
+    """Лёгкий фоновый свипер (без хуков): раз в 3с проверяет только если
+    есть зарегистрированные экраны; в обычное время — ноль работы."""
+    if _sweep_thread_started["v"]:
+        return
+    _sweep_thread_started["v"] = True
+
+    def loop():
+        import time
+        while True:
+            time.sleep(3.0)
+            if not _live_list_frags:
+                continue
+            run_on_ui_thread(_purge_buried_list_frags)
+
+    threading.Thread(target=loop, daemon=True,
+                     name="GroupAutoTag-frag-sweep").start()
+
+
 def _set_click_listener(view, cb):
     view.setOnClickListener(_RowClickListener(cb))
 
@@ -2130,6 +2183,7 @@ class GroupAutoTagPlugin(BasePlugin):
                 self.add_hook(h)
             except Exception as e:
                 self.log("GroupAutoTag: hook %s failed: %s" % (h, repr(e)))
+        _ensure_fragment_sweeper()
         self.log("GroupAutoTag: plugin loaded")
 
     def on_app_event(self, event_type):
