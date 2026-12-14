@@ -11,6 +11,7 @@ from android.view import View as _AView
 
 from org.telegram.messenger import (
     MessagesController,
+    MessagesStorage,
     UserConfig,
     ChatObject,
     AndroidUtilities as _AndroidUtilities,
@@ -36,7 +37,7 @@ __description__ = ("[EN]: Automatically sets your custom tag (rank) in groups af
                    "группах после вступления, если группа это разрешает. Есть массовая "
                    "установка во все группы и исключения по чатам.")
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.28"
+__version__ = "1.0.29"
 __icon__ = "MaxExteraPluginsStickers/36"
 __min_version__ = "12.10.6"
 
@@ -433,7 +434,7 @@ def _get_dialog_info(did: int, mc) -> tuple:
                 title = " ".join(name_parts).strip() or ("ID: %d" % did)
             else:
                 title = "ID: %d" % did
-            icon = "msg_user"
+            icon = "msg_contacts"
             subtext = L.g("type_user")
     except Exception:
         title = "ID: %d" % did
@@ -870,7 +871,7 @@ def _show_default_tag_dialog(plugin, account: int):
                 else:
                     plugin.log("GroupAutoTag[acc=%d]: no managed groups to propagate default" % int(account))
 
-        b.set_positive_button(L.g("save"), do_save)
+        b.set_positive_button(L.g("save_short"), do_save)
         b.set_negative_button(L.g("cancel"), lambda d, w: d.dismiss())
         if current:
             b.set_neutral_button(
@@ -1377,6 +1378,18 @@ def _present_group_list(plugin, title: str, make_rows, actions=None) -> None:
                                     dp(14), Theme.getColor(Theme.key_featuredStickers_addButton)))
                             except Exception:
                                 pass
+                            _single_cb = actions[0][1]
+                            def _on_big_click(_v=None, _cb=_single_cb):
+                                result = False
+                                try:
+                                    result = _cb()
+                                except Exception as e:
+                                    plugin.log("GroupAutoTag: action exception: %s" % repr(e))
+                                if result is True:
+                                    frag_ref = holder.get("frag")
+                                    if frag_ref is not None:
+                                        frag_ref.finishFragment()
+                            big.setOnClickListener(_RowClickListener(_on_big_click))
                             bar = big
                             # явный FrameLayout.LayoutParams вместо LayoutHelper —
                             # без зависимости от перегрузок createFrame при мера
@@ -1400,10 +1413,10 @@ def _present_group_list(plugin, title: str, make_rows, actions=None) -> None:
                         bottom_pad = dp(84)
                         recycler.setPadding(0, dp(8), 0, bottom_pad)
 
-                    holder["frag"] = frag_now
                     return content
 
             frag = template_cls(Delegate())
+            holder["frag"] = frag
             last.presentFragment(frag)
             try:
                 frag.setTitle(title, False, 0)
@@ -1474,7 +1487,7 @@ def _open_bulk_select(plugin, account: int):
         def make_select_all():
             # чередование фиксируем явным флагом: первое нажатие — СТАВИТЬ все,
             # второе — снимать (и так по кругу), независимо от отдельных кликов
-            flip = {"value": False}
+            flip = {"value": True}
 
             def on_select_all(v=None):
                 new_value = not flip["value"]
@@ -1627,7 +1640,7 @@ def _open_exceptions_manager(plugin, account: int):
     """Экран исключений: все группы из кэша, ползунок вкл/выкл автотега для чата."""
 
     class RowState:
-        __slots__ = ("did", "sw")
+        __slots__ = ("did", "sw", "chat")
 
     state = {"rows": []}
 
@@ -1648,6 +1661,7 @@ def _open_exceptions_manager(plugin, account: int):
         for did, chat in _get_group_rows(plugin, account):
             rs = RowState()
             rs.did = did
+            rs.chat = chat
             enabled = did not in exceptions
             has_right = _can_set_own_tag(chat)
 
@@ -1843,12 +1857,27 @@ class AuthorChannelHelper:
 
     def on_event(self, event_type):
         try:
+            if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                return
             name = str(event_type).upper()
             if name.endswith("START") or name.endswith("RESUME"):
-                if self.is_subscribed() and not self.plugin.get_setting("was_subscribed", False):
-                    self.plugin.set_setting("was_subscribed", True)
-                    self._dismiss_active_dialog()
-                    self._notify_subscribed()
+                def _bg_check():
+                    try:
+                        if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                            return
+                        if self.is_subscribed():
+                            def _ui_done():
+                                if self._stopped:
+                                    return
+                                self.plugin.set_setting("was_subscribed", True)
+                                self._dismiss_active_dialog()
+                                self._notify_subscribed()
+                            from android_utils import run_on_ui_thread
+                            run_on_ui_thread(_ui_done)
+                    except Exception:
+                        pass
+                from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+                run_on_queue(_bg_check, EXTERNAL_NETWORK_QUEUE)
         except Exception:
             pass
 
@@ -2030,7 +2059,8 @@ class AuthorChannelHelper:
     def _is_dialog_active(self) -> bool:
         try:
             if self._active_dialog is not None:
-                return bool(self._active_dialog.isShowing())
+                dlg = self._active_dialog.get_dialog() if hasattr(self._active_dialog, "get_dialog") else self._active_dialog
+                return bool(dlg is not None and dlg.isShowing())
         except Exception:
             pass
         return False
@@ -2063,7 +2093,6 @@ class AuthorChannelHelper:
             from android.view import Gravity
             from org.telegram.messenger import AndroidUtilities
             from org.telegram.ui.ActionBar import Theme
-            from client_utils import create_sticker_drawable
 
             dp = AndroidUtilities.dp
 
@@ -2075,7 +2104,10 @@ class AuthorChannelHelper:
             sticker_drawable = None
             if self.icon_sticker:
                 try:
-                    sticker_drawable = create_sticker_drawable(self.icon_sticker, dp(120), dp(120))
+                    import client_utils as _cu
+                    _csd_fn = getattr(_cu, "create_sticker_drawable", None)
+                    if callable(_csd_fn):
+                        sticker_drawable = _csd_fn(self.icon_sticker, dp(120), dp(120))
                 except Exception:
                     pass
 
@@ -2200,6 +2232,7 @@ class GroupAutoTagPlugin(BasePlugin):
             pass
         global _plugin_ref
         _plugin_ref = None
+        self._load_started = False
 
     def post_request_hook(self, request_name, account, response, error):
         # быстрый выход первым условием
@@ -2290,7 +2323,7 @@ class GroupAutoTagPlugin(BasePlugin):
             Text(
                 text=L.g("btn_apply_all"),
                 subtext=L.g("btn_apply_all_sub"),
-                icon="msg_forwarded",
+                icon="msg_forward",
                 on_click=lambda *args: _open_bulk_select(me, acc),
             ),
             Divider(),
