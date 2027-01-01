@@ -37,7 +37,7 @@ __description__ = ("[EN]: Automatically sets your custom tag (rank) in groups af
                    "группах после вступления, если группа это разрешает. Есть массовая "
                    "установка во все группы и исключения по чатам.")
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.32"
+__version__ = "1.0.33"
 __icon__ = "MaxExteraPluginsStickers/36"
 __min_version__ = "13.1.1"
 
@@ -49,7 +49,33 @@ KEY_APPLIED = "applied_tags"
 # Лимит звания сервера/хоста (TagEditCell.blocked при length > 16)
 MAX_TAG_LEN = 16
 
-JOIN_REQS = frozenset(("TL_channels_joinChannel", "TL_messages_importChatInvite"))
+
+def _tl_cls_compat(*names):
+    for _n in names:
+        try:
+            _c = jclass(_n)
+            if _c is not None:
+                return _c
+        except Exception:
+            pass
+    return None
+
+
+def _tl_new_compat(*names):
+    _c = _tl_cls_compat(*names)
+    if _c is None:
+        return None
+    try:
+        return _c()
+    except Exception:
+        return None
+
+
+_JOIN_REQS_LEGACY = ("TL_channels_joinChannel", "TL_messages_importChatInvite")
+_JOIN_REQS_TLGEN = ("TLMethod_channels_joinChannel", "TLMethod_messages_importChatInvite")
+_HAS_TLGEN_HOOKS = _tl_cls_compat("org.telegram.tlgen.TLMethod_channels_joinChannel") is not None
+JOIN_REQS = frozenset(_JOIN_REQS_TLGEN if _HAS_TLGEN_HOOKS else _JOIN_REQS_LEGACY)
+_JOIN_REQS_ALL = frozenset(_JOIN_REQS_LEGACY + _JOIN_REQS_TLGEN)
 
 _lock = threading.Lock()
 _plugin_ref = None
@@ -454,7 +480,12 @@ def _build_rank_request(mc, account: int, did: int, rank: str):
         part_peer = MessagesController.getInputPeer(me)
         if req_peer is None or part_peer is None:
             return None
-        req = find_class("org.telegram.tgnet.TLRPC$TL_messages_editChatParticipantRank")()
+        req = _tl_new_compat(
+            "org.telegram.tlgen.TLMethod_messages_editChatParticipantRank",
+            "org.telegram.tgnet.TLRPC$TL_messages_editChatParticipantRank",
+        )
+        if req is None:
+            return None
         req.peer = req_peer
         req.participant = part_peer
         req.rank = rank
@@ -2006,7 +2037,7 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from org.telegram.tgnet import ConnectionsManager
             from client_utils import RequestCallback
             clean_user = str(username or "").lstrip("@")
             if not clean_user:
@@ -2015,7 +2046,12 @@ class AuthorChannelHelper:
             mc = MessagesController.getInstance(acc)
             if not mc:
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = _tl_new_compat(
+                "org.telegram.tlgen.TLMethod_contacts_resolveUsername",
+                "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername",
+            )
+            if req is None:
+                return
             req.username = clean_user
             helper_ref = self
             def _on_resolved(response, error):
@@ -2553,7 +2589,7 @@ class GroupAutoTagPlugin(BasePlugin):
 
     def post_request_hook(self, request_name, account, response, error):
         # быстрый выход первым условием
-        if request_name not in JOIN_REQS:
+        if request_name not in _JOIN_REQS_ALL:
             return
         try:
             if error is not None or response is None:
@@ -2567,6 +2603,10 @@ class GroupAutoTagPlugin(BasePlugin):
 
             did = 0
             chats = getattr(response, "chats", None)
+            if chats is None:
+                upd = getattr(response, "updates", None)
+                if upd is not None:
+                    chats = getattr(upd, "chats", None)
             if chats is not None:
                 n = chats.size()
                 for i in range(n):
